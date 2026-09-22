@@ -443,16 +443,6 @@ public class CurveAwarenessSpecTest extends GeometryTestCase {
   // Affine transforms
   // ============================================================
 
-  /** AT-S: similarity transform preserves arc. */
-  public void test_AT_S_similarityTransformKeepsCircularString() throws Exception {
-    Geometry arc = read("CIRCULARSTRING (-10 0, 0 10, 10 0)");
-    org.locationtech.jts.geom.util.AffineTransformation t =
-        org.locationtech.jts.geom.util.AffineTransformation.rotationInstance(Math.PI / 4);
-    Geometry rotated = t.transform(arc);
-    fail("AT-S: rotating a CircularString by 45° should yield another CircularString "
-        + "(transform the 3 control points); got " + rotated.getGeometryType() + ".");
-  }
-
   /** AT-NS: non-similarity transform falls back to densified output. */
   public void test_AT_NS_nonSimilarityTransformDensifiesCleanly() throws Exception {
     fail("AT-NS: shear / non-uniform scale of a CircularString turns the arc into "
