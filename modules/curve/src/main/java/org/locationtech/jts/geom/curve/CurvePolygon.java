@@ -12,7 +12,10 @@
 package org.locationtech.jts.geom.curve;
 
 import org.locationtech.jts.geom.Coordinate;
+import org.locationtech.jts.geom.CoordinateFilter;
 import org.locationtech.jts.geom.CoordinateSequence;
+import org.locationtech.jts.geom.CoordinateSequenceFilter;
+import org.locationtech.jts.geom.CoordinateSequences;
 import org.locationtech.jts.geom.Envelope;
 import org.locationtech.jts.geom.Geometry;
 import org.locationtech.jts.geom.IntersectionMatrix;
@@ -114,7 +117,17 @@ public class CurvePolygon extends Polygon implements Linearizable {
   private static LinearRing deriveLinearShell(LineString structuralShell, GeometryFactory factory) {
     if (structuralShell == null) return null;
     if (structuralShell instanceof LinearRing) return (LinearRing) structuralShell;
-    return factory.createLinearRing(structuralShell.getCoordinates());
+    // Copy, don't alias: getCoordinates() may expose the structural ring's
+    // backing array, and sharing Coordinate objects between the flat view and
+    // the structural ring turns every coordinate-mutating filter into a
+    // partial, storage-dependent update (CRV-XFRM). The two views are kept in
+    // step by the apply overrides instead.
+    Coordinate[] pts = structuralShell.getCoordinates();
+    Coordinate[] copy = new Coordinate[pts.length];
+    for (int i = 0; i < pts.length; i++) {
+      copy[i] = pts[i].copy();
+    }
+    return factory.createLinearRing(copy);
   }
 
   /**
@@ -237,6 +250,53 @@ public class CurvePolygon extends Polygon implements Linearizable {
     for (int i = 0; i < structuralHoles.length; i++) {
       if (structuralHoles[i] != null) structuralHoles[i].geometryChanged();
     }
+  }
+
+  // -- Coordinate-mutating filters (CRV-XFRM) --------------------------------
+  // The inherited apply only walks the flat LinearRing views (see the
+  // geometryChangedAction note above for why component enumeration must not
+  // change). The structural rings used to track them through accidental
+  // aliasing of deriveLinearShell's backing arrays -- with the same junction
+  // gap CompoundCurve had, so a translated CurvePolygon's closing chord
+  // detached from its shell. Filters keep seeing exactly the flat rings; the
+  // structural rings are value-synced from them afterwards.
+
+  @Override
+  public void apply(CoordinateFilter filter) {
+    super.apply(filter);
+    syncStructuralFromFlat();
+  }
+
+  @Override
+  public void apply(CoordinateSequenceFilter filter) {
+    super.apply(filter);
+    if (filter.isGeometryChanged()) syncStructuralFromFlat();
+  }
+
+  private void syncStructuralFromFlat() {
+    syncRing(structuralShell, getExteriorRing());
+    for (int i = 0; i < structuralHoles.length; i++) {
+      syncRing(structuralHoles[i], getInteriorRingN(i));
+    }
+  }
+
+  /**
+   * Writes a flat ring's coordinates back into its structural ring, position
+   * by position -- the derivation in {@link #deriveLinearShell} preserves
+   * order and length, so the mapping is the identity. A structural ring that
+   * <em>is</em> the flat ring (the LinearRing pass-through and the legacy
+   * constructor) needs no sync; a CompoundCurve ring cascades the write to
+   * its members.
+   */
+  private static void syncRing(LineString structural, LinearRing flat) {
+    if (structural == null || structural == flat) return;
+    CoordinateSequence src = flat.getCoordinateSequence();
+    CoordinateSequence dest = structural.getCoordinateSequence();
+    CoordinateSequences.copy(src, 0, dest, 0, Math.min(src.size(), dest.size()));
+    if (structural instanceof CompoundCurve) {
+      ((CompoundCurve) structural).syncMembersFromFlat();
+    }
+    structural.geometryChanged();
   }
 
   /**

@@ -16,7 +16,10 @@ import java.util.Arrays;
 import java.util.List;
 
 import org.locationtech.jts.geom.Coordinate;
+import org.locationtech.jts.geom.CoordinateFilter;
 import org.locationtech.jts.geom.CoordinateSequence;
+import org.locationtech.jts.geom.CoordinateSequenceFilter;
+import org.locationtech.jts.geom.CoordinateSequences;
 import org.locationtech.jts.geom.Envelope;
 import org.locationtech.jts.geom.Geometry;
 import org.locationtech.jts.geom.IntersectionMatrix;
@@ -181,10 +184,61 @@ public class CompoundCurve extends LineString implements Linearizable {
       Coordinate[] cc = members[i].getCoordinates();
       int start = (i == 0) ? 0 : 1;
       for (int j = start; j < cc.length; j++) {
-        all.add(cc[j]);
+        // Copy, don't alias: getCoordinates() may expose a member's backing
+        // array, and sharing Coordinate objects between the flat view and the
+        // members turns every coordinate-mutating filter into a partial,
+        // storage-dependent update (CRV-XFRM). The two views are kept in step
+        // by the apply overrides instead.
+        all.add(cc[j].copy());
       }
     }
     return factory.getCoordinateSequenceFactory().create(all.toArray(new Coordinate[0]));
+  }
+
+  // -- Coordinate-mutating filters (CRV-XFRM) --------------------------------
+  // The inherited apply only walks the flat concatenated sequence, and the
+  // members used to track it through accidental aliasing of concatMembers'
+  // backing arrays -- except each member's first control point, skipped by the
+  // concatenation as a duplicate junction, which never moved: translating by
+  // (100,0) turned a 10-unit arc member into a 110-unit one anchored at the
+  // stale junction. Filters keep seeing exactly the flat sequence they always
+  // saw (no double enumeration for collecting or stateful filters); the
+  // members are value-synced from it afterwards. Mutating the flat sequence
+  // directly and calling geometryChanged() bypasses this hook and still
+  // desyncs, as it always has.
+
+  @Override
+  public void apply(CoordinateFilter filter) {
+    super.apply(filter);
+    syncMembersFromFlat();
+  }
+
+  @Override
+  public void apply(CoordinateSequenceFilter filter) {
+    super.apply(filter);
+    if (filter.isGeometryChanged()) syncMembersFromFlat();
+  }
+
+  /**
+   * Writes the flat concatenated coordinates back into the members' sequences,
+   * reversing the mapping {@link #concatMembers} built: member {@code i}'s
+   * first point is the previous member's last (the junction the concatenation
+   * skips), the rest follow in order. Also drops the members' cached
+   * envelopes, which are what {@link #computeEnvelopeInternal()} reads.
+   */
+  void syncMembersFromFlat() {
+    CoordinateSequence flat = getCoordinateSequence();
+    int pos = 0;
+    for (int i = 0; i < members.length; i++) {
+      CoordinateSequence seq = members[i].getCoordinateSequence();
+      if (i > 0) {
+        CoordinateSequences.copy(flat, pos - 1, seq, 0, 1);
+      }
+      for (int j = (i == 0) ? 0 : 1; j < seq.size(); j++, pos++) {
+        CoordinateSequences.copy(flat, pos, seq, j, 1);
+      }
+      members[i].geometryChanged();
+    }
   }
 
   // -- Arc-aware spatial operations (CRV-OPS) ------------------------------
